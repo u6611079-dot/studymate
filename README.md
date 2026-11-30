@@ -32,6 +32,7 @@ scripts/
   test-quiz.mjs      end-to-end test against the real project
 docs/
   backend.md         backend notes: tables, keys, AI provider, what is still to do
+  frontend-guide.md  for the website: every screen's queries and the quiz calls, with code
 web/                 (to come) the website
 ```
 
@@ -49,6 +50,8 @@ web/                 (to come) the website
    ```
 
 ## Website setup
+
+Start with **[docs/frontend-guide.md](docs/frontend-guide.md)**.
 
 The website uses only the **Project URL** and the **publishable key** (`sb_publishable_…`) from Project Settings → API Keys.
 Never put the secret key (`sb_secret_…`) or any AI key in website code: anything in a website can be read by visitors.
