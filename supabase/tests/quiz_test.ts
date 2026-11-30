@@ -1,0 +1,334 @@
+function assert(c: unknown, msg = "assertion failed"): asserts c { if (!c) throw new Error(msg); }
+function assertEquals(a: unknown, b: unknown) { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`expected ${y}, got ${x}`); }
+async function assertRejects(fn: () => Promise<unknown>, cls?: Function | ErrorConstructor, text?: string) {
+  try { await fn(); } catch (e) { if (cls && !(e instanceof (cls as any))) throw new Error(`wrong error type: ${e}`); if (text && !String((e as Error).message).includes(text)) throw new Error(`message missing ${text}: ${e}`); return; }
+  throw new Error("expected a rejection");
+}
+import genModule, { buildQuiz, checkQuestion, claudeLlm, geminiLlm, pickLlm, QuizError, handleGenerateQuiz, type Llm } from "../functions/generate-quiz/index.ts";
+import subModule, { handleSubmitQuiz } from "../functions/submit-quiz/index.ts";
+
+const good = (n: number, tag = "") => Array.from({ length: n }, (_, i) => ({
+  question: `Question number ${i + 1}${tag} about elasticity?`,
+  options: ["Perfectly inelastic", "Inelastic", "Elastic", "Unit elastic"],
+  correct: "C", explanation: "Because 20% / 10% = 2, which is above 1.",
+}));
+
+// Fake Claude: replies from a script, one entry per call
+function scripted(replies: unknown[]): Llm & { calls: { prompt: string; schema: Record<string, unknown> }[] } {
+  const calls: { prompt: string; schema: Record<string, unknown> }[] = [];
+  const fn = (async (prompt: string, schema: Record<string, unknown>) => {
+    calls.push({ prompt, schema });
+    const r = replies.shift();
+    return typeof r === "string" ? r : JSON.stringify(r);
+  }) as Llm & { calls: typeof calls };
+  fn.calls = calls;
+  return fn;
+}
+
+Deno.test("happy path: 5 questions, self-check agrees, one round", async () => {
+  const llm = scripted([{ questions: good(5) }, { answers: ["C", "C", "C", "C", "C"] }]);
+  const q = await buildQuiz(llm, "Microeconomics", "Elasticity");
+  assertEquals(q.questions.length, 5);
+  assertEquals({ ...q.stats, ms: 0 }, { rounds: 1, failedRuleCheck: 0, failedSelfCheck: 0, ms: 0 });
+  assert(llm.calls[0].prompt.includes("Elasticity") && llm.calls[0].prompt.includes("5 multiple-choice"));
+  assert(!llm.calls[1].prompt.includes("Because 20%"), "self-check prompt must not contain the answer/explanation");
+  assert("questions" in (llm.calls[0].schema as any).properties);
+  assert("answers" in (llm.calls[1].schema as any).properties);
+});
+
+Deno.test("bad question and self-check disagreement get regenerated", async () => {
+  const bad = { ...good(1)[0], question: "Bad one with three options?", options: ["a", "b", "c"] };
+  const llm = scripted([
+    { questions: [...good(4), bad] },                // round 1: 4 good + 1 malformed
+    { answers: ["C", "C", "A", "C"] },              // question 3 fails the self-check
+    { questions: good(2, " (new)") },               // round 2: asks for 2 replacements
+    { answers: ["C", "C"] },
+  ]);
+  const q = await buildQuiz(llm, "Microeconomics", "Elasticity");
+  assertEquals(q.questions.length, 5);
+  assertEquals({ ...q.stats, ms: 0 }, { rounds: 2, failedRuleCheck: 1, failedSelfCheck: 1, ms: 0 });
+  assert(llm.calls[2].prompt.includes("2 multiple-choice"), "round 2 should ask only for the missing questions");
+  assert(llm.calls[2].prompt.includes("Do not repeat"), "round 2 should list accepted questions to avoid");
+});
+
+Deno.test("gives up after 3 rounds (first try + 2 retries)", async () => {
+  const llm = scripted(["", "", "", "", "", ""]);
+  await assertRejects(() => buildQuiz(llm, "Micro", "Elasticity"), QuizError);
+  assertEquals(llm.calls.length, 3);
+});
+
+Deno.test("duplicate questions are rejected", async () => {
+  const dup = good(5); dup[4] = { ...dup[0] };
+  const llm = scripted([{ questions: dup }, { answers: ["C", "C", "C", "C"] }, { questions: good(1, " x") }, { answers: ["C"] }]);
+  const q = await buildQuiz(llm, "Micro", "Elasticity");
+  assertEquals(q.stats.failedRuleCheck, 1);
+  assertEquals(new Set(q.questions.map((x) => x.question)).size, 5);
+});
+
+Deno.test("rule check", () => {
+  const ok = good(1)[0];
+  assert(checkQuestion(ok));
+  assertEquals(checkQuestion({ ...ok, correct: "b" })?.correct, "B");
+  assertEquals(checkQuestion({ ...ok, correct: "E" }), null);
+  assertEquals(checkQuestion({ ...ok, options: ["a", "b", "c", "d", "e"] }), null);
+  assertEquals(checkQuestion({ ...ok, options: ["a", "A", "c", "d"] }), null);
+  assertEquals(checkQuestion({ ...ok, options: ["a", "b", "c", "All of the above"] }), null);
+  assertEquals(checkQuestion({ ...ok, question: "short" }), null);
+  assertEquals(checkQuestion(null), null);
+});
+
+Deno.test("Claude request shape and reply handling", async () => {
+  const realFetch = globalThis.fetch;
+  let seen: { url: string; init: RequestInit } | null = null;
+  let reply: unknown = { stop_reason: "end_turn", content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: '{"answers":["A"]}' }] };
+  globalThis.fetch = (async (url: string, init: RequestInit) => { seen = { url, init }; return new Response(JSON.stringify(reply), { status: 200 }); }) as typeof fetch;
+  try {
+    const llm = claudeLlm("sk-test", "claude-haiku-5-5");
+    const out = await llm("hi", { type: "object" });
+    assertEquals(out, '{"answers":["A"]}');
+    assertEquals(seen!.url, "https://api.anthropic.com/v1/messages");
+    const h = seen!.init.headers as Record<string, string>;
+    assertEquals(h["x-api-key"], "sk-test");
+    assertEquals(h["anthropic-version"], "2026-10-21");
+    const body = JSON.parse(seen!.init.body as string);
+    assertEquals(body.model, "claude-haiku-5-5");
+    assertEquals(body.output_config.format.type, "json_schema");
+    assert(!("temperature" in body));
+    reply = { stop_reason: "max_tokens", content: [{ type: "text", text: '{"answ' }] };
+    assertEquals(await llm("hi", {}), "");
+    globalThis.fetch = (async () => new Response("overloaded", { status: 529 })) as typeof fetch;
+    await assertRejects(() => llm("hi", {}), Error, "529");
+  } finally { globalThis.fetch = realFetch; }
+});
+
+// ---- fake Supabase context (what withSupabase hands to the handler)
+function fakeCtx(opts: { topic?: unknown; rpc?: { data?: unknown; error?: unknown }; userId?: string | null } = {}) {
+  const log: { rpc?: { fn: string; args: any } } = {};
+  const chain = (result: unknown) => {
+    const c: any = { select: () => c, eq: () => c, order: async () => result, maybeSingle: async () => result };
+    return c;
+  };
+  const ctx: any = {
+    userClaims: opts.userId === null ? null : { id: opts.userId ?? "7f166b75-d11d-4fac-b30f-8f67fbf7f84c" },
+    supabase: { from: (_t: string) => chain({ data: opts.topic ?? null, error: null }) },
+    supabaseAdmin: {
+      rpc: async (fn: string, args: any) => { log.rpc = { fn, args }; return opts.rpc ?? { data: "11111111-2222-3333-4444-555555555555", error: null }; },
+      from: (_t: string) => chain({ data: [1, 2, 3, 4, 5].map((i) => ({ id: `q${i}`, position: i, question_text: `Q${i}`, options: ["a", "b", "c", "d"] })), error: null }),
+    },
+  };
+  return { ctx, log };
+}
+const post = (body: unknown) => new Request("http://x", { method: "POST", body: JSON.stringify(body) });
+const TOPIC = "323d8ea9-1a28-41f0-a145-2c58d856969d";
+
+Deno.test("generate-quiz: bad requests", async () => {
+  assertEquals((await handleGenerateQuiz(new Request("http://x"), fakeCtx().ctx)).status, 405);
+  assertEquals((await handleGenerateQuiz(post({ topic_id: TOPIC }), fakeCtx({ userId: null }).ctx)).status, 401);
+  assertEquals((await handleGenerateQuiz(post({ topic_id: "nope" }), fakeCtx().ctx)).status, 400);
+  assertEquals((await handleGenerateQuiz(post({ topic_id: TOPIC }), fakeCtx({ topic: null }).ctx)).status, 404);
+  const noKey = await handleGenerateQuiz(post({ topic_id: TOPIC }), fakeCtx({ topic: { id: TOPIC, name: "Elasticity", subjects: { name: "Micro" } } }).ctx, () => undefined);
+  assertEquals(noKey.status, 500);
+});
+
+Deno.test("generate-quiz: full flow saves for the logged-in student and hides the key", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const prompt: string = JSON.parse(init.body as string).contents[0].parts[0].text;
+    const payload = prompt.startsWith("Answer these") ? { answers: ["C", "C", "C", "C", "C"] } : { questions: good(5) };
+    return new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(payload) }] } }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const { ctx, log } = fakeCtx({ topic: { id: TOPIC, name: "Elasticity", subjects: { name: "Microeconomics" } } });
+    const res = await handleGenerateQuiz(post({ topic_id: TOPIC }), ctx, (n) => ({ GEMINI_API_KEY: "g" } as Record<string, string>)[n]);
+    assertEquals(res.status, 200);
+    const body = await res.json();
+    assertEquals(body.questions.length, 5);
+    assert(!JSON.stringify(body).includes("correct"), "response must not contain the answer key");
+    assertEquals(log.rpc!.fn, "create_quiz");
+    assertEquals(log.rpc!.args.p_student, "7f166b75-d11d-4fac-b30f-8f67fbf7f84c");
+    assertEquals(log.rpc!.args.p_questions.length, 5);
+    const failing = fakeCtx({ topic: { id: TOPIC, name: "Elasticity", subjects: { name: "M" } }, rpc: { data: null, error: { message: "x" } } });
+    assertEquals((await handleGenerateQuiz(post({ topic_id: TOPIC }), failing.ctx, (n) => (n === "GEMINI_API_KEY" ? "g" : undefined))).status, 500);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("submit-quiz: validation and error mapping", async () => {
+  const A = crypto.randomUUID();
+  assertEquals((await handleSubmitQuiz(post({ attempt_id: A, answers: {} }), fakeCtx({ userId: null }).ctx)).status, 401);
+  assertEquals((await handleSubmitQuiz(post({ attempt_id: "x", answers: {} }), fakeCtx().ctx)).status, 400);
+  assertEquals((await handleSubmitQuiz(post({ attempt_id: A, answers: ["A"] }), fakeCtx().ctx)).status, 400);
+  for (const [code, status] of [["SM400", 400], ["SM404", 404], ["SM409", 409], ["XX000", 500]] as const) {
+    const r = await handleSubmitQuiz(post({ attempt_id: A, answers: { q1: "A" } }), fakeCtx({ rpc: { data: null, error: { code, message: "m" } } }).ctx);
+    assertEquals(r.status, status);
+  }
+  const { ctx, log } = fakeCtx({ rpc: { data: { score: 3, total: 5 }, error: null } });
+  const ok = await handleSubmitQuiz(post({ attempt_id: A, answers: { q1: "A" } }), ctx);
+  assertEquals(await ok.json(), { score: 3, total: 5 });
+  assertEquals(log.rpc!.fn, "submit_quiz");
+  assertEquals(log.rpc!.args.p_student, "7f166b75-d11d-4fac-b30f-8f67fbf7f84c");
+});
+
+Deno.test("withSupabase gate: no login is rejected, browser preflight answered", async () => {
+  Deno.env.set("SUPABASE_URL", "http://127.0.0.1:9");
+  Deno.env.set("SUPABASE_PUBLISHABLE_KEYS", JSON.stringify({ default: "sb_publishable_test" }));
+  Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({ default: "sb_secret_test" }));
+  for (const mod of [genModule, subModule]) {
+    const pre = await mod.fetch(new Request("http://x", { method: "OPTIONS" }));
+    assertEquals(pre.status, 204);
+    assert(pre.headers.get("access-control-allow-origin"));
+    const anon = await mod.fetch(new Request("http://x", { method: "POST", body: "{}" }));
+    assertEquals(anon.status, 401);
+    await anon.body?.cancel();
+  }
+});
+
+Deno.test("Gemini request shape, thought parts skipped, cut-off reply", async () => {
+  const realFetch = globalThis.fetch;
+  const seen: { url: string; init: RequestInit }[] = [];
+  let reply: unknown = { candidates: [{ finishReason: "STOP", content: { parts: [{ text: "thinking...", thought: true }, { text: '{"answers":["B"]}' }] } }] };
+  globalThis.fetch = (async (url: string, init: RequestInit) => { seen.push({ url, init }); return new Response(JSON.stringify(reply), { status: 200 }); }) as typeof fetch;
+  try {
+    const llm = geminiLlm("g-key", "gemini-3.8-flash");
+    assertEquals(await llm("hi", { type: "object" }), '{"answers":["B"]}');
+    assertEquals(seen[0].url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
+    assertEquals((seen[0].init.headers as Record<string, string>)["x-goog-api-key"], "g-key");
+    const body = JSON.parse(seen[0].init.body as string);
+    assertEquals(body.generationConfig.responseMimeType, "application/json");
+    assertEquals(body.generationConfig.responseJsonSchema, { type: "object" });
+    assertEquals(body.generationConfig.thinkingConfig, { thinkingLevel: "low" });
+    assert(seen[0].init.signal, "each call must have a timeout");
+    reply = { candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: '{"ans' }] } }] };
+    assertEquals(await llm("hi", {}), "");
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("Gemini retries without schema fields if they are rejected", async () => {
+  const realFetch = globalThis.fetch;
+  const bodies: any[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const b = JSON.parse(init.body as string); bodies.push(b);
+    if (b.generationConfig) return new Response('{"error":{"message":"Invalid JSON payload received. Unknown name \\"responseJsonSchema\\""}}', { status: 400 });
+    return new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: '```json\n{"answers":["C"]}\n```' }] } }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const out = await geminiLlm("k", "m")("hi", {});
+    assertEquals(bodies.length, 2);
+    assert(!("generationConfig" in bodies[1]));
+    assert(out.includes('"answers"'));
+    globalThis.fetch = (async () => new Response('{"error":{"message":"API key not valid"}}', { status: 400 })) as typeof fetch;
+    await assertRejects(() => geminiLlm("bad", "m")("hi", {}), Error, "API key not valid");
+    globalThis.fetch = (async () => new Response("quota", { status: 429 })) as typeof fetch;
+    await assertRejects(() => geminiLlm("k", "m", "low", 1)("hi", {}), Error, "429");
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("provider is picked from the secrets", () => {
+  const env = (vars: Record<string, string>) => (n: string) => vars[n];
+  assertEquals(pickLlm(env({})), null);
+  assertEquals(pickLlm(env({ GEMINI_API_KEY: "g" }))?.name, "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite");
+  assertEquals(pickLlm(env({ ANTHROPIC_API_KEY: "a" }))?.name, "claude-haiku-5-5");
+  assertEquals(pickLlm(env({ GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "a" }))?.name, "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite");
+  assertEquals(pickLlm(env({ GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "a", AI_PROVIDER: "Claude" }))?.name, "claude-haiku-5-5");
+  assertEquals(pickLlm(env({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-3.5-flash-lite" }))?.name, "gemini-3.5-flash-lite");
+});
+
+Deno.test("full quiz through the Gemini adapter (fake HTTP)", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const prompt: string = JSON.parse(init.body as string).contents[0].parts[0].text;
+    const payload = prompt.startsWith("Answer these") ? { answers: ["C", "C", "C", "C", "C"] } : { questions: good(5) };
+    return new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(payload) }] } }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const q = await buildQuiz(geminiLlm("k", "gemini-3.8-flash"), "Microeconomics", "Elasticity");
+    assertEquals(q.questions.length, 5);
+    assertEquals(q.stats.rounds, 1);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("stops starting new AI calls when the time budget is used up", async () => {
+  let calls = 0;
+  const slow: Llm = async (prompt) => {
+    calls++;
+    await new Promise((r) => setTimeout(r, 60));
+    return prompt.startsWith("Answer these") ? JSON.stringify({ answers: ["A", "A", "A", "A", "A"] }) : JSON.stringify({ questions: good(5) });
+  };
+  // every self-check disagrees (key is C, answers A), so it would normally retry; budget is 100 ms
+  await assertRejects(() => buildQuiz(slow, "Micro", "Elasticity", 100), QuizError);
+  assert(calls <= 3, `expected the budget to stop retries early, made ${calls} calls`);
+});
+
+Deno.test("GEMINI_THINKING secret changes the thinking level", async () => {
+  const realFetch = globalThis.fetch;
+  let body: any;
+  globalThis.fetch = (async (_u: string, init: RequestInit) => { body = JSON.parse(init.body as string); return new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "{}" }] } }] }), { status: 200 }); }) as typeof fetch;
+  try {
+    await pickLlm((n) => ({ GEMINI_API_KEY: "g", GEMINI_THINKING: "minimal" } as Record<string, string>)[n])!.llm("hi", {});
+    assertEquals(body.generationConfig.thinkingConfig.thinkingLevel, "minimal");
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("502 response carries the AI error detail", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('{"error":{"code":404,"message":"models/gemini-x is not found"}}', { status: 404 })) as typeof fetch;
+  try {
+    const { ctx } = fakeCtx({ topic: { id: TOPIC, name: "Elasticity", subjects: { name: "M" } } });
+    const r = await handleGenerateQuiz(post({ topic_id: TOPIC }), ctx, (n) => (n === "GEMINI_API_KEY" ? "secret-key-123" : undefined));
+    assertEquals(r.status, 502);
+    const b = await r.json();
+    assert(b.detail.includes("Gemini error 404") && b.detail.includes("not found"), b.detail);
+    assert(!b.detail.includes("secret-key-123"), "must not leak the API key");
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("Gemini overload: retries, then falls back to the next model, then remembers it", async () => {
+  const realFetch = globalThis.fetch;
+  const hits: string[] = [];
+  const ok = (t: string) => new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: t }] } }] }), { status: 200 });
+  globalThis.fetch = (async (url: string) => {
+    const model = url.split("/models/")[1].split(":")[0];
+    hits.push(model);
+    if (model === "busy") return new Response('{"error":{"code":503,"message":"This model is currently experiencing high demand."}}', { status: 503 });
+    if (model === "missing") return new Response('{"error":{"code":404,"message":"not found"}}', { status: 404 });
+    return ok('{"answers":["A"]}');
+  }) as typeof fetch;
+  try {
+    const llm = geminiLlm("k", "busy,missing,good", "low", 1);
+    assertEquals(await llm("hi", {}), '{"answers":["A"]}');
+    assertEquals(hits, ["busy", "busy", "missing", "good"]); // 503 retried once, 404 skipped at once
+    hits.length = 0;
+    await llm("again", {});
+    assertEquals(hits, ["good"]); // remembers the model that worked
+    hits.length = 0;
+    await assertRejects(() => geminiLlm("k", "busy", "low", 1)("hi", {}), Error, "high demand");
+    assertEquals(hits, ["busy", "busy"]);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("Gemini: bad key fails at once, no retries", async () => {
+  const realFetch = globalThis.fetch;
+  let n = 0;
+  globalThis.fetch = (async () => { n++; return new Response('{"error":{"code":403,"message":"API key not valid"}}', { status: 403 }); }) as typeof fetch;
+  try {
+    await assertRejects(() => geminiLlm("k", "a,b,c", "low", 1)("hi", {}), Error, "403");
+    assertEquals(n, 1);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("Gemini: a slow model times out and the next model is used", async () => {
+  const realFetch = globalThis.fetch;
+  const hits: string[] = [];
+  globalThis.fetch = ((url: string, init: RequestInit) => {
+    const model = url.split("/models/")[1].split(":")[0];
+    hits.push(model);
+    if (model === "slow") {
+      return new Promise((_res, rej) => init.signal!.addEventListener("abort", () => rej(init.signal!.reason)));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: '{"answers":["D"]}' }] } }] }), { status: 200 }));
+  }) as typeof fetch;
+  try {
+    const out = await geminiLlm("k", "slow,fast", "low", 1, 50)("hi", {});
+    assertEquals(out, '{"answers":["D"]}');
+    assertEquals(hits, ["slow", "fast"]); // no second wait on the slow model
+  } finally { globalThis.fetch = realFetch; }
+});

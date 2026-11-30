@@ -1,0 +1,9 @@
+# Supabase CLI settings (only what StudyMate needs; the CLI fills in defaults)
+project_id = "studymate"
+
+# Both functions need a logged-in student
+[functions.generate-quiz]
+verify_jwt = true
+
+[functions.submit-quiz]
+verify_jwt = true

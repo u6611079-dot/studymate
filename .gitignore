@@ -1,0 +1,26 @@
+# secrets
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/functions/.env
+
+# dependencies and builds
+node_modules/
+dist/
+build/
+.next/
+.expo/
+web-build/
+
+# Supabase local dev
+supabase/.branches/
+supabase/.temp/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
