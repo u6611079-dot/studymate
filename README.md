@@ -1,12 +1,12 @@
 # StudyMate
 
-A study planner website that uses short quizzes to find a student's weak topics and moves study time to them before the exam.
+A study planner app (React + Vite, mobile-first) that uses short quizzes to find a student's weak topics and moves study time to them before the exam.
 
 Senior Project I · SP 2/2026 · Team StudyMate
 
 | Member | Area |
 |---|---|
-| Nay Min Khant | Frontend + UX (Figma, website) |
+| Nay Min Khant | Frontend + UX (Figma, React app) |
 | Phongphak Doungyai | Backend + Data (Supabase, AI endpoint) |
 | Arkar Ye Htun | Logic + QA (planner rules, tests) |
 
@@ -20,6 +20,7 @@ Senior Project I · SP 2/2026 · Team StudyMate
 ## Repository layout
 
 ```
+app/                 the StudyMate app (React + Vite): starts with a login screen wired to Supabase
 supabase/
   migrations/        database schema, row-level security, quiz functions (run in order)
   functions/
@@ -32,8 +33,7 @@ scripts/
   test-quiz.mjs      end-to-end test against the real project
 docs/
   backend.md         backend notes: tables, keys, AI provider, what is still to do
-  frontend-guide.md  for the website: every screen's queries and the quiz calls, with code
-web/                 (to come) the website
+  frontend-guide.md  for the app: every screen's queries and the quiz calls, with code
 ```
 
 ## Backend setup (Supabase)
@@ -49,24 +49,21 @@ web/                 (to come) the website
    npx supabase functions deploy submit-quiz
    ```
 
-## Website setup
+## App setup (React + Vite)
 
-Start with **[docs/frontend-guide.md](docs/frontend-guide.md)**.
-
-The website uses only the **Project URL** and the **publishable key** (`sb_publishable_…`) from Project Settings → API Keys.
-Never put the secret key (`sb_secret_…`) or any AI key in website code: anything in a website can be read by visitors.
-
-Call the quiz functions with the logged-in user's session, for example with supabase-js:
-
-```js
-const { data, error } = await supabase.functions.invoke("generate-quiz", { body: { topic_id } });
-// data.questions: [{ id, position, question_text, options: [4 strings] }]
-
-const { data: result } = await supabase.functions.invoke("submit-quiz", {
-  body: { attempt_id: data.attempt_id, answers: { [questionId]: "A" /* ... all 5 */ } },
-});
-// result: { score, total, percent, questions: [{ id, chosen, correct, is_correct, explanation }] }
+```bash
+cd app
+npm install
+cp .env.example .env.local   # then fill in the Project URL and publishable key
+npm run dev                  # open the address it prints
 ```
+
+To try it on your phone, run `npm run dev -- --host` and open the "Network" address on a phone on the same Wi-Fi.
+
+The app uses only the **Project URL** and the **publishable key** (`sb_publishable_…`).
+Never put the secret key (`sb_secret_…`) or any AI key in app code: anything shipped to the browser can be read by users.
+
+How each screen talks to the backend (tables, quiz calls, error handling): **[docs/frontend-guide.md](docs/frontend-guide.md)**.
 
 ## Testing
 

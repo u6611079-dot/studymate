@@ -1,0 +1,9 @@
+.screen { max-width: 420px; margin: 0 auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 12px; }
+.card { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px solid #e3e8e5; border-radius: 12px; background: #fff; }
+input { padding: 12px; border: 1px solid #cfd8d3; border-radius: 8px; font-size: 16px; }
+button { padding: 12px; border: 0; border-radius: 8px; background: #1f8a5b; color: #fff; font-size: 16px; font-weight: 600; }
+button:disabled { opacity: 0.6; }
+button.secondary { background: transparent; color: #1f8a5b; border: 1px solid #1f8a5b; }
+.muted { color: #6b7a72; font-size: 14px; }
+.error { color: #c0392b; margin: 0; }
+ul { margin: 0; padding-left: 18px; }

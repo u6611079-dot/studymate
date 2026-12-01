@@ -1,17 +1,18 @@
 # Backend notes (Supabase)
 
-Owner: Phongphak Doungyai (Backend + Data). Last updated 30 Nov 2026.
+Owner: Phongphak Doungyai (Backend + Data). Last updated 1 Dec 2026.
 
 ## Data
 - PostgreSQL via Supabase. 8 tables: profiles, subjects, exams, topics, weekly_availability, study_sessions, quiz_attempts, questions.
 - Topics belong to a subject and, optionally, to one exam of that subject (`topics.exam_id`). The database refuses an exam from another subject. When `exam_id` is empty, the planner uses the subject's next exam. Deleting an exam keeps its topics and just clears the link.
-- Free study time is per weekday in `weekly_availability` (one row per student per day, `weekday` 1 = Monday … 7 = Sunday, `free_minutes`). Every new student gets 7 rows of 90 minutes; the website only needs to update them. `profiles.timezone` (default Asia/Bangkok) tells the planner which day it is.
+- Free study time is per weekday in `weekly_availability` (one row per student per day, `weekday` 1 = Monday … 7 = Sunday, `free_minutes`). Every new student gets 7 rows of 90 minutes; the app only needs to update them. `profiles.timezone` (default Asia/Bangkok) tells the planner which day it is.
 - Row-level security on every table: each student sees only their own rows. A profile row is created automatically on sign-up.
-- Answer keys live in `private.question_keys`, which the website cannot reach. `questions.correct_option` and `explanation` stay empty until the student has answered.
+- Answer keys live in `private.question_keys`, which the app cannot reach. `questions.correct_option` and `explanation` stay empty until the student has answered.
+- `report_question` (the app calls it with `supabase.rpc`): after submitting, a student can report up to 2 bad questions per quiz. Reported questions stop counting (`quiz_attempts.total` drops from 5), and the topic's `last_quiz_score` is recalculated if it's the latest quiz. Reasons are kept in `questions.report_reason`.
 - `create_quiz` and `submit_quiz` are database functions that only the Edge Functions (service role) may run, so a student can never write a score or read a key.
 
 ## Keys
-- Website: Project URL and publishable key (`sb_publishable_…`).
+- App: Project URL and publishable key (`sb_publishable_…`).
 - Server only: secret key (`sb_secret_…`), `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`.
 
 ## AI provider (Edge Functions → Secrets)
@@ -30,6 +31,4 @@ Owner: Phongphak Doungyai (Backend + Data). Last updated 30 Nov 2026.
 ## Still to do
 - Planner function (with Arkar): priority scores, 45-minute sessions, at-risk warning; run after every quiz and missed session.
 - Mark missed sessions and move them.
-- "Report question": remove a reported question from the score.
-- Score history for the progress view.
 - Logs for the success goals: plan time under 3 s, quiz pass rate of 95% or more.

@@ -1,6 +1,6 @@
-# StudyMate website ↔ backend guide
+# StudyMate app ↔ backend guide
 
-For: Nay Min Khant (website). Backend owner: Phongphak. Last updated 30 Nov 2026.
+For: Nay Min Khant (app). Backend owner: Phongphak. Last updated 1 Dec 2026.
 
 Everything here was tested against the real table structure. If something doesn't work, send Phongphak
 the exact error message — don't change tables or SQL yourself.
@@ -9,41 +9,40 @@ the exact error message — don't change tables or SQL yourself.
 
 ## 1. Setup
 
+The app is React + Vite, in the `app/` folder. Supabase is already installed and connected:
+
 ```bash
-npm install @supabase/supabase-js
+cd app
+npm install
+cp .env.example .env.local   # fill in the Project URL and publishable key from Phongphak
+npm run dev
 ```
+
+Log in with the test account and you should see "Hi Phong" and the Microeconomics midterm.
+That proves the connection works; then replace `src/App.jsx` with the real screens.
+
+The connection lives in `app/src/lib/supabase.js`. Import it anywhere:
 
 ```js
-// src/lib/supabase.js
-import { createClient } from "@supabase/supabase-js";
-
-export const supabase = createClient(
-  import.meta.env.VITE_SUPABASE_URL,             // Project URL (from Phongphak)
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY  // sb_publishable_… (from Phongphak)
-);
+import { supabase } from "./lib/supabase";   // adjust the path from your file
 ```
-
-Put the two values in a `.env.local` file in the website folder (never commit it):
-
-```
-VITE_SUPABASE_URL=https://xxxx.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
-```
-
-(If you're not using Vite, use your framework's way of reading env variables — e.g. `NEXT_PUBLIC_…` for Next.js.)
 
 **Rules**
-- The website only ever uses the Project URL and the **publishable** key. Never the secret key, never an AI key.
+- The app only ever uses the Project URL and the **publishable** key. Never the secret key, never an AI key.
+- `.env.local` is never committed (`.gitignore` blocks it). Each person makes their own.
 - You never send `student_id`. The database fills it in from the logged-in user, and each student can only
   see and change their own rows (row-level security). If a query returns `[]`, check the user is logged in.
 - Test login: `magicmonday@gmail.com` (ask Phongphak for the password). It has demo data: Microeconomics,
   midterm in 4 days, 3 topics, 7 study sessions.
+- **On a phone:** `npm run dev -- --host`, then open the "Network" address on a phone on the same Wi-Fi.
+  Design for phone width first (about 390 px), like the Figma screens.
+- After login, Supabase keeps the user logged in (saved in the browser) until they log out.
 
 ---
 
 ## 2. Tables at a glance
 
-| Table | What it is | Website can |
+| Table | What it is | App can |
 |---|---|---|
 | `profiles` | name, timezone (default Asia/Bangkok) — created automatically at sign-up | read, update name/timezone |
 | `weekly_availability` | free study minutes per weekday (7 rows per student, created at sign-up) | read, update |
@@ -51,8 +50,8 @@ VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
 | `exams` | belongs to a subject: title, `exam_date` (date only) | read, add, edit, delete |
 | `topics` | belongs to a subject, and to one exam of that subject (`exam_id`) | read, add, edit, delete |
 | `study_sessions` | 45-min blocks made by the planner: `start_time`, `duration_min`, `status` | read, mark `done` / `missed` |
-| `quiz_attempts` | one per quiz: `score` (0–5), `taken_at`, `submitted_at` | read only |
-| `questions` | 5 per attempt; answer + explanation appear only after submitting | read only |
+| `quiz_attempts` | one per quiz: `score` out of `total` (5, less if questions were reported), `taken_at`, `submitted_at` | read only |
+| `questions` | 5 per attempt; answer + explanation appear only after submitting | read only (report one with `report_question`, section 7) |
 
 Deleting a subject deletes its exams, topics, sessions and quizzes too. Deleting an exam keeps its topics
 (their `exam_id` just becomes empty).
@@ -261,6 +260,23 @@ if (error instanceof FunctionsHttpError) {
 
 A 502 response also has a `detail` field — useful for you while testing, but don't show it to students.
 
+**Report a question** (on the results screen, after submitting). For a question the student thinks is
+wrong or unclear. The question stops counting, so 3/5 becomes 3/4, and the topic score updates.
+Max 2 per quiz. This one is a database function, so it uses `rpc`, not `functions.invoke`:
+
+```js
+const { data, error } = await supabase.rpc("report_question", {
+  p_question: question.id,
+  p_reason: "Two answers are correct",     // optional, max 500 characters
+});
+// data = { attempt_id, score: 3, total: 4, percent: 75, reports_left: 1 }
+// error.message is ready to show, e.g. "You can report at most 2 questions per quiz",
+// "This question is already reported", "Submit the quiz before reporting a question".
+```
+
+Hide the Report button once `reports_left` is 0, and show reported questions greyed out
+(`status === "reported"` when you read `questions`).
+
 ---
 
 ## 8. Progress: quiz history
@@ -269,15 +285,15 @@ A 502 response also has a `detail` field — useful for you while testing, but d
 // All finished quizzes, newest first
 const { data: history } = await supabase
   .from("quiz_attempts")
-  .select("id, score, taken_at, submitted_at, topics ( id, name )")
+  .select("id, score, total, taken_at, submitted_at, topics ( id, name )")
   .not("submitted_at", "is", null)
   .order("submitted_at", { ascending: false });
-// score is out of 5 → percent = score * 20
+// percent = Math.round(score * 100 / total)
 
 // One topic's scores over time (for a line chart)
 const { data: points } = await supabase
   .from("quiz_attempts")
-  .select("score, submitted_at")
+  .select("score, total, submitted_at")
   .eq("topic_id", topicId)
   .not("submitted_at", "is", null)
   .order("submitted_at");
@@ -285,7 +301,7 @@ const { data: points } = await supabase
 // Re-open an old quiz with answers and explanations
 const { data: qs } = await supabase
   .from("questions")
-  .select("position, question_text, options, chosen_option, correct_option, is_correct, explanation")
+  .select("id, position, question_text, options, chosen_option, correct_option, is_correct, explanation, status")
   .eq("attempt_id", attemptId)
   .order("position");
 ```
@@ -296,7 +312,5 @@ const { data: qs } = await supabase
 
 - **Planner**: creates `study_sessions`, sets `priority_score`, at-risk warning. Phongphak + Arkar.
   Design the screens now using the demo data.
-- **"Report question"** button on a quiz result. The table has a `status` column for it, but the
-  backend call isn't written yet — design the button, wire it later.
 
 Questions or anything missing → message Phongphak.
