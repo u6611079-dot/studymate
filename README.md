@@ -34,6 +34,7 @@ scripts/
 docs/
   backend.md         backend notes: tables, keys, AI provider, what is still to do
   frontend-guide.md  for the app: every screen's queries and the quiz calls, with code
+  notes-for-nay.md   where to start on the app, build order, branch rules
 ```
 
 ## Backend setup (Supabase)

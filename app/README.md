@@ -1,5 +1,7 @@
 # StudyMate app (React + Vite)
 
+**New here? Read [../docs/notes-for-nay.md](../docs/notes-for-nay.md) first.**
+
 ```bash
 npm install
 cp .env.example .env.local   # fill in the Project URL and publishable key
