@@ -254,7 +254,7 @@ Deno.test("stops starting new AI calls when the time budget is used up", async (
     return prompt.startsWith("Answer these") ? JSON.stringify({ answers: ["A", "A", "A", "A", "A"] }) : JSON.stringify({ questions: good(5) });
   };
   // every self-check disagrees (key is C, answers A), so it would normally retry; budget is 100 ms
-  await assertRejects(() => buildQuiz(slow, "Micro", "Elasticity", 100), QuizError);
+  await assertRejects(() => buildQuiz(slow, "Micro", "Elasticity", 5, 100), QuizError);
   assert(calls <= 3, `expected the budget to stop retries early, made ${calls} calls`);
 });
 
@@ -331,4 +331,68 @@ Deno.test("Gemini: a slow model times out and the next model is used", async () 
     assertEquals(out, '{"answers":["D"]}');
     assertEquals(hits, ["slow", "fast"]); // no second wait on the slow model
   } finally { globalThis.fetch = realFetch; }
+});
+
+// ---- 5–15 questions per quiz
+Deno.test("quiz length: 15 questions in one round, prompt asks for 15", async () => {
+  const llm = scripted([{ questions: good(15) }, { answers: Array(15).fill("C") }]);
+  const q = await buildQuiz(llm, "Microeconomics", "Elasticity", 15);
+  assertEquals(q.questions.length, 15);
+  assertEquals(q.stats.rounds, 1);
+  assert(llm.calls[0].prompt.includes("Write 15 multiple-choice"), "generation prompt should ask for 15");
+});
+
+Deno.test("quiz length: extra questions from the AI are not kept", async () => {
+  const llm = scripted([{ questions: good(12) }, { answers: Array(10).fill("C") }]);
+  const q = await buildQuiz(llm, "Micro", "Elasticity", 10);
+  assertEquals(q.questions.length, 10);
+  assert(llm.calls[1].prompt.includes("10. "), "self-check sees 10 questions");
+  assert(!llm.calls[1].prompt.includes("11. "), "self-check does not see an 11th");
+});
+
+Deno.test("quiz length: a 10-question quiz tops up only the missing ones", async () => {
+  const llm = scripted([
+    { questions: good(10) }, { answers: ["C", "C", "C", "A", "C", "C", "C", "C", "B", "C"] }, // 2 fail self-check
+    { questions: good(2, " (new)") }, { answers: ["C", "C"] },
+  ]);
+  const q = await buildQuiz(llm, "Micro", "Elasticity", 10);
+  assertEquals(q.questions.length, 10);
+  assert(llm.calls[2].prompt.includes("Write 2 multiple-choice"), "second round asks only for the 2 missing");
+});
+
+Deno.test("quiz length: give-up message names the asked count", async () => {
+  const llm = scripted(Array(6).fill({ questions: [] }));
+  await assertRejects(() => buildQuiz(llm, "Micro", "Elasticity", 12), QuizError, "Could not create 12 reliable questions");
+});
+
+Deno.test("generate-quiz: count is checked and passed on", async () => {
+  const withTopic = () => fakeCtx({ topic: { id: TOPIC, name: "Elasticity", subjects: { name: "Micro" } } });
+  for (const bad of [4, 16, 7.5, "10", 0]) {
+    const res = await handleGenerateQuiz(post({ topic_id: TOPIC, count: bad }), withTopic().ctx, (n) => (n === "GEMINI_API_KEY" ? "g" : undefined));
+    assertEquals(res.status, 400);
+    assert((await res.json()).error.includes("5 to 15"));
+  }
+  // count missing or null → default 5 (gets past the count check; no AI key here, so 500)
+  for (const body of [{ topic_id: TOPIC }, { topic_id: TOPIC, count: null }]) {
+    assertEquals((await handleGenerateQuiz(post(body), withTopic().ctx, () => undefined)).status, 500);
+  }
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const prompt: string = JSON.parse(init.body as string).contents[0].parts[0].text;
+    const payload = prompt.startsWith("Answer these") ? { answers: Array(10).fill("C") } : { questions: good(10) };
+    return new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(payload) }] } }] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const { ctx, log } = withTopic();
+    const res = await handleGenerateQuiz(post({ topic_id: TOPIC, count: 10 }), ctx, (n) => (n === "GEMINI_API_KEY" ? "g" : undefined));
+    assertEquals(res.status, 200);
+    assertEquals(log.rpc!.args.p_questions.length, 10);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+Deno.test("Claude: max_tokens leaves room for 15 questions", async () => {
+  const realFetch = globalThis.fetch;
+  let body: any = null;
+  globalThis.fetch = (async (_u: string, init: RequestInit) => { body = JSON.parse(init.body as string); return new Response(JSON.stringify({ stop_reason: "end_turn", content: [{ type: "text", text: "{}" }] }), { status: 200 }); }) as typeof fetch;
+  try { await claudeLlm("k", "claude-haiku-5-5")("hi", {}); assert(body.max_tokens >= 8000); } finally { globalThis.fetch = realFetch; }
 });

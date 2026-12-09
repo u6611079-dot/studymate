@@ -41,7 +41,7 @@ Each step only uses backend parts that already work.
 | 3 | **Free time per weekday**: 7 rows of minutes (onboarding after sign-up, and in Settings) | ½ day | §4 |
 | 4 | **Subjects, exams, topics**: add / edit / delete, difficulty 1–3, estimated hours | 2–3 days | §5 |
 | 5 | **Today + Plan**: list sessions, Done / Missed buttons (demo account has 7 sessions) | 2 days | §6 |
-| 6 | **Quiz**: start (10–30 s loading), 5 questions, submit, results with explanations, Report button | 2–3 days | §7 |
+| 6 | **Quiz**: pick 5 / 10 / 15 questions, start (10–60 s loading), submit, results with explanations, Report button | 2–3 days | §7 |
 | 7 | **Progress**: quiz history, score chart per topic (e.g. `recharts`) | 1–2 days | §8 |
 | 8 | **Later**: "Rebuild plan" button and at-risk warning, once the planner is ready | – | – |
 

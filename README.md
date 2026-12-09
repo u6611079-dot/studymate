@@ -14,7 +14,7 @@ Senior Project I · SP 2/2026 · Team StudyMate
 
 1. A student adds exams, topics (with difficulty) and free study time.
 2. The planner builds 45-minute study sessions before each exam.
-3. A 5-question AI quiz checks each topic. Questions pass a rule check and an AI self-check first.
+3. An AI quiz of 5–15 questions (the student chooses) checks each topic. Questions pass a rule check and an AI self-check first.
 4. Quiz scores change topic priorities, so weak topics get more time. If time runs short, the student gets an at-risk warning.
 
 ## Repository layout

@@ -1,6 +1,7 @@
 // StudyMate: generate-quiz Edge Function
 //
-// POST { "topic_id": "<uuid>" }  with the student's login token in Authorization
+// POST { "topic_id": "<uuid>", "count": 10 }  with the student's login token in Authorization
+//   count is optional: 5–15 questions, default 5
 // → 200 { attempt_id, topic, questions: [{ id, position, question_text, options }] }
 //
 // Steps (matching the quiz sequence diagram):
@@ -24,10 +25,12 @@
 
 import { withSupabase, type SupabaseContext } from "npm:@supabase/server@1";
 
-export const QUESTIONS_PER_QUIZ = 5;
+export const MIN_QUESTIONS = 5;
+export const MAX_QUESTIONS = 15;
+export const DEFAULT_QUESTIONS = 5;
 export const MAX_ROUNDS = 3; // first attempt + 2 retries
-export const CALL_TIMEOUT_MS = 40_000; // one Claude call, and the most one Gemini call may take across models
-export const GEMINI_ATTEMPT_TIMEOUT_MS = 20_000; // one try on one Gemini model, then move on
+export const CALL_TIMEOUT_MS = 50_000; // one Claude call, and the most one Gemini call may take across models (15 questions ≈ 30 s)
+export const GEMINI_ATTEMPT_TIMEOUT_MS = 30_000; // one try on one Gemini model, then move on
 export const QUIZ_BUDGET_MS = 90_000; // no new AI call after this (Supabase free plan stops functions at 150 s)
 const LETTERS = ["A", "B", "C", "D"] as const;
 type Letter = (typeof LETTERS)[number];
@@ -52,7 +55,7 @@ export function claudeLlm(apiKey: string, model: string): Llm {
       },
       body: JSON.stringify({
         model,
-        max_tokens: 4096,
+        max_tokens: 8192, // 15 questions with explanations ≈ 4,000 tokens
         messages: [{ role: "user", content: prompt }],
         output_config: { format: { type: "json_schema", schema } },
       }),
@@ -270,7 +273,7 @@ export function checkQuestion(raw: unknown): Question | null {
 const sameText = (a: string, b: string) => a.toLowerCase().replace(/\W+/g, " ").trim() === b.toLowerCase().replace(/\W+/g, " ").trim();
 
 // ---------------------------------------------------------------- build a checked quiz
-export async function buildQuiz(llm: Llm, subject: string, topic: string, budgetMs = QUIZ_BUDGET_MS) {
+export async function buildQuiz(llm: Llm, subject: string, topic: string, count = DEFAULT_QUESTIONS, budgetMs = QUIZ_BUDGET_MS) {
   const accepted: Question[] = [];
   const stats = { rounds: 0, failedRuleCheck: 0, failedSelfCheck: 0, ms: 0 };
   const started = Date.now();
@@ -282,9 +285,9 @@ export async function buildQuiz(llm: Llm, subject: string, topic: string, budget
     return out;
   };
 
-  while (accepted.length < QUESTIONS_PER_QUIZ && stats.rounds < MAX_ROUNDS && !outOfTime()) {
+  while (accepted.length < count && stats.rounds < MAX_ROUNDS && !outOfTime()) {
     stats.rounds++;
-    const need = QUESTIONS_PER_QUIZ - accepted.length;
+    const need = count - accepted.length;
 
     const generated = parseJson(await timed(`round ${stats.rounds}: write ${need}`, generationPrompt(subject, topic, need, accepted.map((q) => q.question)), QUESTION_SCHEMA));
     const list = Array.isArray((generated as { questions?: unknown })?.questions) ? (generated as { questions: unknown[] }).questions : [];
@@ -311,9 +314,9 @@ export async function buildQuiz(llm: Llm, subject: string, topic: string, budget
   }
 
   stats.ms = Date.now() - started;
-  if (accepted.length < QUESTIONS_PER_QUIZ) {
-    console.warn(`gave up: ${accepted.length}/5 accepted after ${stats.ms} ms`, stats);
-    throw new QuizError("Could not create 5 reliable questions for this topic. Please try again.");
+  if (accepted.length < count) {
+    console.warn(`gave up: ${accepted.length}/${count} accepted after ${stats.ms} ms`, stats);
+    throw new QuizError(`Could not create ${count} reliable questions for this topic. Please try again.`);
   }
   return { questions: accepted, stats };
 }
@@ -329,10 +332,16 @@ export async function handleGenerateQuiz(req: Request, ctx: Ctx, env: Env = (n) 
   if (!studentId) return json({ error: "Not logged in" }, 401);
 
   let topicId = "";
+  let count: unknown = DEFAULT_QUESTIONS;
   try {
-    topicId = String((await req.json())?.topic_id ?? "");
+    const body = await req.json();
+    topicId = String(body?.topic_id ?? "");
+    count = body?.count ?? DEFAULT_QUESTIONS;
   } catch { /* handled below */ }
   if (!/^[0-9a-f-]{36}$/i.test(topicId)) return json({ error: "topic_id is required" }, 400);
+  if (!Number.isInteger(count) || (count as number) < MIN_QUESTIONS || (count as number) > MAX_QUESTIONS) {
+    return json({ error: `count must be a whole number from ${MIN_QUESTIONS} to ${MAX_QUESTIONS}` }, 400);
+  }
 
   // Row-level security makes this return nothing unless the topic is the student's own
   const { data: topic } = await ctx.supabase
@@ -345,7 +354,7 @@ export async function handleGenerateQuiz(req: Request, ctx: Ctx, env: Env = (n) 
 
   let quiz;
   try {
-    quiz = await buildQuiz(ai.llm, subjectName, topic.name);
+    quiz = await buildQuiz(ai.llm, subjectName, topic.name, count as number);
   } catch (e) {
     console.error("quiz generation failed:", e);
     // "detail" helps while testing; the app should show only "error" to students
@@ -365,7 +374,7 @@ export async function handleGenerateQuiz(req: Request, ctx: Ctx, env: Env = (n) 
   const { data: questions } = await ctx.supabaseAdmin
     .from("questions").select("id, position, question_text, options").eq("attempt_id", attemptId).order("position");
 
-  console.log(`quiz ${attemptId} (${ai.name}): ${quiz.stats.ms} ms, rounds=${quiz.stats.rounds} ruleFails=${quiz.stats.failedRuleCheck} selfCheckFails=${quiz.stats.failedSelfCheck}`);
+  console.log(`quiz ${attemptId} (${ai.name}, ${count} questions): ${quiz.stats.ms} ms, rounds=${quiz.stats.rounds} ruleFails=${quiz.stats.failedRuleCheck} selfCheckFails=${quiz.stats.failedSelfCheck}`);
   return json({ attempt_id: attemptId, topic: topic.name, questions });
 }
 

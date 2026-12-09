@@ -50,8 +50,8 @@ import { supabase } from "./lib/supabase";   // adjust the path from your file
 | `exams` | belongs to a subject: title, `exam_date` (date only) | read, add, edit, delete |
 | `topics` | belongs to a subject, and to one exam of that subject (`exam_id`) | read, add, edit, delete |
 | `study_sessions` | 45-min blocks made by the planner: `start_time`, `duration_min`, `status` | read, mark `done` / `missed` |
-| `quiz_attempts` | one per quiz: `score` out of `total` (5, less if questions were reported), `taken_at`, `submitted_at` | read only |
-| `questions` | 5 per attempt; answer + explanation appear only after submitting | read only (report one with `report_question`, section 7) |
+| `quiz_attempts` | one per quiz: `question_count` (5–15), `score` out of `total` (= question_count, less if questions were reported), `taken_at`, `submitted_at` | read only |
+| `questions` | 5–15 per attempt; answer + explanation appear only after submitting | read only (report one with `report_question`, section 7) |
 
 Deleting a subject deletes its exams, topics, sessions and quizzes too. Deleting an exam keeps its topics
 (their `exam_id` just becomes empty).
@@ -206,28 +206,29 @@ Sessions are created by the planner (coming soon). Until then, the demo account 
 
 Two Edge Functions. `supabase.functions.invoke` sends the user's login automatically.
 
-**Start a quiz** — takes about 10–30 seconds (the AI writes and double-checks 5 questions).
-Show a loading state, and don't let the user click twice.
+**Start a quiz** — the student picks how many questions: **5, 10 or 15** (any whole number 5–15 works;
+leave `count` out for 5). The AI writes and double-checks every question, so it takes a while:
+about 10–30 s for 5, 20–60 s for 15. Show a loading state, and don't let the user click twice.
 
 ```js
 const { data, error } = await supabase.functions.invoke("generate-quiz", {
-  body: { topic_id: topic.id },
+  body: { topic_id: topic.id, count: 10 },   // count: 5–15, optional (default 5)
 });
 // data = {
 //   attempt_id: "…",
 //   topic: "Elasticity",
-//   questions: [ { id, position: 1, question_text, options: ["…", "…", "…", "…"] }, … 5 ]
+//   questions: [ { id, position: 1, question_text, options: ["…", "…", "…", "…"] }, … as many as count ]
 // }
 // Options are shown as A, B, C, D in that order. There is NO answer in this response (by design).
 ```
 
-**Submit** — all 5 must be answered, with a letter A–D.
+**Submit** — every question must be answered, with a letter A–D.
 
 ```js
 const { data: result, error } = await supabase.functions.invoke("submit-quiz", {
   body: {
     attempt_id: data.attempt_id,
-    answers: { [q1.id]: "A", [q2.id]: "C", [q3.id]: "B", [q4.id]: "D", [q5.id]: "A" },
+    answers: { [q1.id]: "A", [q2.id]: "C", /* … one per question */ },
   },
 });
 // result = {
@@ -252,7 +253,7 @@ if (error instanceof FunctionsHttpError) {
 | Status | Meaning | What to show |
 |---|---|---|
 | 401 | not logged in | send to login |
-| 400 | missing topic / not all 5 answered | the message |
+| 400 | missing topic / count not 5–15 / not every question answered | the message |
 | 404 | topic or quiz not found | the message |
 | 409 | quiz already submitted | "Already submitted" + show results |
 | 502 | AI couldn't make a good quiz | "Couldn't create the quiz, please try again" + Retry button |
@@ -262,7 +263,7 @@ A 502 response also has a `detail` field — useful for you while testing, but d
 
 **Report a question** (on the results screen, after submitting). For a question the student thinks is
 wrong or unclear. The question stops counting, so 3/5 becomes 3/4, and the topic score updates.
-Max 2 per quiz. This one is a database function, so it uses `rpc`, not `functions.invoke`:
+Max 2 per 5 questions (5 → 2, 10 → 4, 15 → 6). This one is a database function, so it uses `rpc`, not `functions.invoke`:
 
 ```js
 const { data, error } = await supabase.rpc("report_question", {
@@ -270,7 +271,7 @@ const { data, error } = await supabase.rpc("report_question", {
   p_reason: "Two answers are correct",     // optional, max 500 characters
 });
 // data = { attempt_id, score: 3, total: 4, percent: 75, reports_left: 1 }
-// error.message is ready to show, e.g. "You can report at most 2 questions per quiz",
+// error.message is ready to show, e.g. "You can report at most 2 questions in this quiz",
 // "This question is already reported", "Submit the quiz before reporting a question".
 ```
 
