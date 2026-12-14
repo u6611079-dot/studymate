@@ -1,9 +1,9 @@
 # Backend notes (Supabase)
 
-Owner: Phongphak Doungyai (Backend + Data). Last updated 9 Dec 2026.
+Owner: Phongphak Doungyai (Backend + Data). Last updated 14 Dec 2026.
 
 ## Data
-- PostgreSQL via Supabase. 8 tables: profiles, subjects, exams, topics, weekly_availability, study_sessions, quiz_attempts, questions.
+- PostgreSQL via Supabase. 9 tables: profiles, subjects, exams, topics, weekly_availability, study_sessions, quiz_attempts, questions, planner_runs.
 - Topics belong to a subject and, optionally, to one exam of that subject (`topics.exam_id`). The database refuses an exam from another subject. When `exam_id` is empty, the planner uses the subject's next exam. Deleting an exam keeps its topics and just clears the link.
 - Free study time is per weekday in `weekly_availability` (one row per student per day, `weekday` 1 = Monday … 7 = Sunday, `free_minutes`). Every new student gets 7 rows of 90 minutes; the app only needs to update them. `profiles.timezone` (default Asia/Bangkok) tells the planner which day it is.
 - Row-level security on every table: each student sees only their own rows. A profile row is created automatically on sign-up.
@@ -29,7 +29,13 @@ Owner: Phongphak Doungyai (Backend + Data). Last updated 9 Dec 2026.
 ## History
 - The live database was created with an earlier schema that used a `quiz_questions` view; `supabase/fix_quiz_questions_view.sql` moved it to the current design. A new project only needs the files in `migrations/`.
 
+## Planner
+- Edge Function `build-plan` (rules: [planner.md](planner.md), by Arkar). Builds the whole plan from scratch on every call, so it is also the replanner.
+- Reads with the student's login (RLS), plans in TypeScript, saves with `apply_plan` (service role only): ended planned sessions → missed, future planned replaced, done/missed kept, priorities stored, run logged in `planner_runs`. One run at a time per student (advisory lock), so no duplicates.
+- `profiles.study_start_time` (default 18:00) sets when sessions start.
+- The app can only read sessions and change their `status`; it can't create, move or delete them.
+- `planner_runs.plan_ms` is the evidence for the "plan in under 3 s" goal (local tests: ~20–150 ms).
+
 ## Still to do
-- Planner function (with Arkar): priority scores, 45-minute sessions, at-risk warning; run after every quiz and missed session.
-- Mark missed sessions and move them.
-- Logs for the success goals: plan time under 3 s, quiz pass rate of 95% or more.
+- Logs for the quiz goal: quiz pass rate of 95% or more (store generation stats per quiz).
+- Optionally trigger `build-plan` from `submit-quiz` on the server, so replanning after a quiz never depends on the app.

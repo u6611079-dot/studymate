@@ -43,7 +43,7 @@ Each step only uses backend parts that already work.
 | 5 | **Today + Plan**: list sessions, Done / Missed buttons (demo account has 7 sessions) | 2 days | §6 |
 | 6 | **Quiz**: pick 5 / 10 / 15 questions, start (10–60 s loading), submit, results with explanations, Report button | 2–3 days | §7 |
 | 7 | **Progress**: quiz history, score chart per topic (e.g. `recharts`) | 1–2 days | §8 |
-| 8 | **Later**: "Rebuild plan" button and at-risk warning, once the planner is ready | – | – |
+| 8 | **Planner**: call `build-plan` after quizzes / changes, at-risk banner, start-time setting | 1 day | §6 |
 
 About **2–3 weeks** in total. Want a quick win to show the team? Do the **Quiz** screen right after steps 1–2.
 It's the most impressive part to demo.
@@ -74,7 +74,6 @@ Tips:
 
 ## Not ready yet (backend)
 
-- **Planner**: creates study sessions, sets topic priorities, at-risk warning. Phongphak + Arkar are working on it.
-  Build the Today/Plan screens with the demo sessions for now.
+- Nothing blocking. The planner is live: see `build-plan` in frontend-guide.md §6 and the rules in planner.md.
 
 Questions → message Phongphak.

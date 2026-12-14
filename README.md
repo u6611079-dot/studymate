@@ -22,18 +22,21 @@ Senior Project I · SP 2/2026 · Team StudyMate
 ```
 app/                 the StudyMate app (React + Vite): starts with a login screen wired to Supabase
 supabase/
-  migrations/        database schema, row-level security, quiz functions (run in order)
+  migrations/        database schema, row-level security, quiz and planner functions (run in order)
   functions/
     generate-quiz/   Edge Function: makes and checks a quiz, never returns the answer key
     submit-quiz/     Edge Function: scores a quiz once, reveals answers, updates the topic score
-  tests/             Deno tests for both functions (no real AI or database needed)
+    build-plan/      Edge Function: the planner, builds/rebuilds the study plan and at-risk warnings
+  tests/             Deno tests for the functions (no real AI or database needed)
   seed_demo.sql      demo student data (Microeconomics example from the slides)
   config.toml        Supabase CLI settings
 scripts/
-  test-quiz.mjs      end-to-end test against the real project
+  test-quiz.mjs      end-to-end quiz test against the real project
+  test-plan.mjs      end-to-end planner test against the real project
 docs/
   backend.md         backend notes: tables, keys, AI provider, what is still to do
   frontend-guide.md  for the app: every screen's queries and the quiz calls, with code
+  planner.md         the planner rules (priority, sessions, warnings) and its tests
   notes-for-nay.md   where to start on the app, build order, branch rules
 ```
 
@@ -42,12 +45,13 @@ docs/
 1. **Database:** in the Supabase SQL Editor, run the files in `supabase/migrations/` in name order.
 2. **Demo data:** create a user in Authentication → Users, put its ID in `supabase/seed_demo.sql`, then run it.
 3. **AI key:** in Edge Functions → Secrets, add `GEMINI_API_KEY`, or `ANTHROPIC_API_KEY` together with `AI_PROVIDER=claude`.
-4. **Edge Functions:** deploy `generate-quiz` and `submit-quiz`, either by pasting each `index.ts` into the dashboard editor, or with the CLI:
+4. **Edge Functions:** deploy `generate-quiz`, `submit-quiz` and `build-plan`, either by pasting each `index.ts` into the dashboard editor, or with the CLI:
    ```bash
    npx supabase login
    npx supabase link --project-ref <your-project-ref>
    npx supabase functions deploy generate-quiz
    npx supabase functions deploy submit-quiz
+   npx supabase functions deploy build-plan
    ```
 
 ## App setup (React + Vite)

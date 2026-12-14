@@ -44,12 +44,13 @@ import { supabase } from "./lib/supabase";   // adjust the path from your file
 
 | Table | What it is | App can |
 |---|---|---|
-| `profiles` | name, timezone (default Asia/Bangkok) — created automatically at sign-up | read, update name/timezone |
+| `profiles` | name, timezone (default Asia/Bangkok), `study_start_time` (default 18:00) — created automatically at sign-up | read, update name/timezone/start time |
 | `weekly_availability` | free study minutes per weekday (7 rows per student, created at sign-up) | read, update |
 | `subjects` | e.g. Microeconomics | read, add, rename, delete |
 | `exams` | belongs to a subject: title, `exam_date` (date only) | read, add, edit, delete |
 | `topics` | belongs to a subject, and to one exam of that subject (`exam_id`) | read, add, edit, delete |
-| `study_sessions` | 45-min blocks made by the planner: `start_time`, `duration_min`, `status` | read, mark `done` / `missed` |
+| `study_sessions` | 45-min blocks made by the planner: `start_time`, `duration_min`, `status` | read, change `status` only (`done` / `missed`) |
+| `planner_runs` | one row per plan built: time taken, sessions, `warnings` | read only |
 | `quiz_attempts` | one per quiz: `question_count` (5–15), `score` out of `total` (= question_count, less if questions were reported), `taken_at`, `submitted_at` | read only |
 | `questions` | 5–15 per attempt; answer + explanation appear only after submitting | read only (report one with `report_question`, section 7) |
 
@@ -58,7 +59,7 @@ Deleting a subject deletes its exams, topics, sessions and quizzes too. Deleting
 
 **Don't write these yourself** — the backend does:
 `topics.priority_score` (planner), `topics.last_quiz_score` (quiz), anything in `quiz_attempts` / `questions`,
-and creating `study_sessions` (planner, coming with Arkar).
+and creating, moving or deleting `study_sessions` (only the planner does that; the database refuses it from the app).
 
 **Weekdays** are 1 = Monday … 7 = Sunday. In JavaScript: `const weekday = date.getDay() || 7;`
 
@@ -193,12 +194,53 @@ const { data: sessions } = await supabase
 
 // For the week view, use end.setDate(end.getDate() + 7).
 
-// "Done" / "Missed" buttons
+// "Done" / "Missed" buttons (only `status` can be changed), then rebuild the plan
 await supabase.from("study_sessions").update({ status: "done" }).eq("id", sessionId);
 await supabase.from("study_sessions").update({ status: "missed" }).eq("id", sessionId);
+await supabase.functions.invoke("build-plan");
 ```
 
-Sessions are created by the planner (coming soon). Until then, the demo account already has 7 sessions.
+Past sessions the student never marked become `missed` automatically the next time the plan is built.
+
+### Build / rebuild the plan
+
+The planner makes all the sessions. Call it, then re-read `study_sessions`.
+It takes well under a second. Rules: [planner.md](planner.md).
+
+```js
+const { data: plan, error } = await supabase.functions.invoke("build-plan");
+// plan = {
+//   sessions:   [ { topic_id, topic: "Elasticity", start_time, duration_min: 45 }, … ],   // future planned sessions
+//   warnings:   [ { type: "short", topic: "Supply & demand", exam: "Microeconomics midterm",
+//                   short_sessions: 1, short_minutes: 45, message: "Supply & demand is 1 session short …" },
+//                 { type: "no_free_time", message: "…" }, { type: "exam_today", … } ],
+//   priorities: [ { topic_id, name, priority: 74, urgency, difficulty, weakness, needed, scheduled, short, exam_title, exam_date }, … ],
+//   stats:      { slots, scheduled, short, missed_marked, ms }
+// }
+```
+
+**Call it after:** submitting a quiz · reporting a question · marking a session done or missed ·
+adding/editing/deleting an exam or topic · changing free time or start time ·
+opening the app if the latest plan isn't from today.
+
+**At-risk banner:** show `warning.message` for each warning (orange). To show it later without rebuilding,
+read the latest run:
+
+```js
+const { data: last } = await supabase
+  .from("planner_runs").select("ran_at, warnings").order("ran_at", { ascending: false }).limit(1).maybeSingle();
+const needsRebuild = !last || new Date(last.ran_at).toDateString() !== new Date().toDateString();
+```
+
+**Why is a topic first?** `priorities` has the breakdown (urgency, difficulty, weakness), nice for a
+"why this topic?" info sheet. `topics.priority_score` is also updated on every build.
+
+**Start time setting:** sessions start at `profiles.study_start_time` (default 18:00) and run back to back.
+
+```js
+await supabase.from("profiles").update({ study_start_time: "19:30" }).eq("id", session.user.id);
+await supabase.functions.invoke("build-plan");
+```
 
 ---
 
@@ -311,7 +353,6 @@ const { data: qs } = await supabase
 
 ## 9. Not ready yet (backend)
 
-- **Planner**: creates `study_sessions`, sets `priority_score`, at-risk warning. Phongphak + Arkar.
-  Design the screens now using the demo data.
+Nothing blocking: login, data, quizzes, Report question and the planner are all live.
 
 Questions or anything missing → message Phongphak.
