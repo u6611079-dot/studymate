@@ -297,3 +297,43 @@ Deno.test("build-plan: login gate (no token → 401, preflight → 204)", async 
   const noAuth = await planModule.fetch(new Request("http://x", { method: "POST", body: "{}" }));
   assertEquals(noAuth.status, 401);
 });
+
+Deno.test("Arkar QA: last free slot goes to the earlier exam", () => {
+  const near: Exam = {
+    id: "math-exam", subject_id: "math",
+    title: "Mathematics", exam_date: "2026-12-16"
+  };
+
+  const far: Exam = {
+    id: "stats-exam", subject_id: "stats",
+    title: "Statistics", exam_date: "2026-12-20"
+  };
+
+  const math: Topic = {
+    id: "math-topic", subject_id: "math", exam_id: "math-exam",
+    name: "Math", difficulty: 1,
+    estimated_hours: 0.75, last_quiz_score: 90
+  };
+
+  const stats: Topic = {
+    id: "stats-topic", subject_id: "stats", exam_id: "stats-exam",
+    name: "Stats", difficulty: 3,
+    estimated_hours: 0.75, last_quiz_score: 0
+  };
+
+  const availability = every(0);
+  availability[1].free_minutes = 45; // Tuesday only
+
+  const result = planStudy(base({
+    exams: [near, far],
+    topics: [math, stats],
+    availability
+  }));
+
+  assertEquals(names(result), ["Tue 18:00 Math"]);
+  assertEquals(
+    result.topics.find((t) => t.name === "Math")?.short,
+    0
+  );
+});
+
