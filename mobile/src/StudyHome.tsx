@@ -43,9 +43,12 @@ export function Dashboard({ data, planning, onPlan, onSubjects, onPractice, onIn
   const now = new Date();
   const { weekStart } = studyWindow();
   const week = scheduledInWeek(data.sessions, weekStart);
+  const planned = week.filter(session => session.status === 'planned');
   const completed = week.filter(session => session.status === 'done').length;
+  const total = planned.length + completed;
+  const progress = total ? Math.round(100 * completed / total) : 0;
   const next = data.sessions.find(session => session.status === 'planned' && new Date(session.start_time) >= now)
-    ?? week.find(session => session.status === 'planned' && dateKey(new Date(session.start_time)) === dateKey(now));
+    ?? planned.find(session => dateKey(new Date(session.start_time)) === dateKey(now));
   const practice = data.topics.find(topic => topic.id === next?.topic_id) ?? data.topics[0];
   const firstName = data.name.trim().split(/\s+/)[0] || 'there';
   const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening';
@@ -60,15 +63,15 @@ export function Dashboard({ data, planning, onPlan, onSubjects, onPractice, onIn
 
       <View style={styles.weekCard}>
         <Text style={ui.overline}>YOUR WEEK, AT A GLANCE</Text>
-        <Text style={styles.weekTitle}>{hours(duration(week))} hours, made manageable.</Text>
-        <Text style={styles.meta}>{week.length} sessions planned · {completed} completed</Text>
+        <Text style={styles.weekTitle}>{hours(duration(planned))} h planned</Text>
+        <Text style={styles.meta}>{planned.length} {planned.length === 1 ? 'session' : 'sessions'} planned · {completed} completed</Text>
         <View
           accessibilityRole="progressbar"
           accessibilityLabel="Weekly study progress"
-          accessibilityValue={{ min: 0, max: 100, now: week.length ? Math.round(100 * completed / week.length) : 0 }}
+          accessibilityValue={{ min: 0, max: 100, now: progress }}
           style={styles.progressTrack}
         >
-          <View style={[styles.progressValue, { width: `${week.length ? 100 * completed / week.length : 0}%` }]} />
+          <View style={[styles.progressValue, { width: `${progress}%` }]} />
         </View>
       </View>
 
@@ -142,7 +145,10 @@ export function Schedule({ data, initialDay, planning, onGenerate, onAvailabilit
   const last = addDays(first, 6);
   const followingWeek = dateKey(first) > dateKey(weekStart);
   const sessions = scheduledInWeek(data.sessions, first);
-  const active = sessions.filter(session => dateKey(new Date(session.start_time)) === selectedDay);
+  const sessionsForDay = sessions.filter(session => dateKey(new Date(session.start_time)) === selectedDay);
+  const planned = sessions.filter(session => session.status === 'planned');
+  const plannedForDay = sessionsForDay.filter(session => session.status === 'planned');
+  const history = sessionsForDay.filter(session => session.status !== 'planned');
   const dayOff = data.availability.find(day => day.free_minutes === 0);
   const budget = data.availability.reduce((total, day) => total + day.free_minutes, 0);
   const ready = hasPlannerInputs(data);
@@ -163,7 +169,7 @@ export function Schedule({ data, initialDay, planning, onGenerate, onAvailabilit
       <View style={styles.pageHeading}>
         <Text accessibilityRole="header" style={ui.heading}>Your study week.</Text>
         <View style={styles.sectionHeader}>
-          <Text style={[ui.body, styles.rangeText]}>{range} · {hours(duration(sessions))} h planned</Text>
+          <Text style={[ui.body, styles.rangeText]}>{range} · {hours(duration(planned))} h planned</Text>
           {followingWeek && (
             <Pressable accessibilityRole="button" accessibilityLabel="This week" onPress={() => setSelectedDay(dateKey(start))} style={styles.weekArrow}>
               <ChevronLeft size={19} color={colors.purpleDark} accessible={false} />
@@ -214,18 +220,29 @@ export function Schedule({ data, initialDay, planning, onGenerate, onAvailabilit
       <View style={styles.dayHeading}>
         <Text accessibilityRole="header" style={ui.section}>{dayLabel.format(selected)}</Text>
         <View style={styles.dayTotal}>
-          <Text style={styles.pillText}>{active.length} {active.length === 1 ? 'session' : 'sessions'} · {hours(duration(active))} hours</Text>
+          <Text style={styles.pillText}>
+            {plannedForDay.length} {plannedForDay.length === 1 ? 'session' : 'sessions'} planned · {hours(duration(plannedForDay))} h
+          </Text>
         </View>
       </View>
 
-      {active.length > 0 ? (
+      {plannedForDay.length > 0 ? (
         <View style={styles.sessionList}>
-          {active.map(session => (
+          {plannedForDay.map(session => (
             <EditableSession key={session.id} session={session} data={data} onPractice={onPractice} onUpdated={onUpdated} />
           ))}
         </View>
       ) : (
-        <View style={styles.emptyCard}><Text style={ui.body}>No sessions scheduled for this day.</Text></View>
+        <View style={styles.emptyCard}><Text style={ui.body}>No sessions planned for this day.</Text></View>
+      )}
+
+      {history.length > 0 && (
+        <View style={styles.sessionHistory}>
+          <Text accessibilityRole="header" style={ui.section}>Session history</Text>
+          {history.map(session => (
+            <EditableSession key={session.id} session={session} data={data} onPractice={onPractice} onUpdated={onUpdated} />
+          ))}
+        </View>
       )}
 
       <View style={styles.planTip}>
@@ -343,6 +360,7 @@ const styles = StyleSheet.create({
   dayTotal: { minWidth: '60%', alignSelf: 'flex-start', borderRadius: 8, backgroundColor: colors.lavender, paddingHorizontal: 10, paddingVertical: 6 },
   pillText: { color: colors.purpleDark, fontSize: 12, lineHeight: 16, fontFamily: fonts.medium },
   sessionList: { gap: 15, marginTop: 3 },
+  sessionHistory: { gap: 12, marginTop: 16 },
   sessionCard: { backgroundColor: colors.white, borderRadius: 21, overflow: 'hidden' },
   session: { flexDirection: 'row', alignItems: 'flex-start', padding: 17, gap: 14, borderRadius: 21, backgroundColor: colors.white },
   sessionTime: { minWidth: 48, marginTop: 2, color: colors.purpleDark, fontSize: 13, lineHeight: 18, fontFamily: fonts.semibold },
