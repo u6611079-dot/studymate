@@ -44,6 +44,7 @@ Each step only uses backend parts that already work.
 | 6 | **Quiz**: pick 5 / 10 / 15 questions, start (10–60 s loading), submit, results with explanations, Report button | 2–3 days | §7 |
 | 7 | **Progress**: quiz history, score chart per topic (e.g. `recharts`) | 1–2 days | §8 |
 | 8 | **Planner**: call `build-plan` after quizzes / changes, at-risk banner, start-time setting | 1 day | §6 |
+| 9 | **Notes (optional extra)**: paste text or pick a text PDF per topic → quizzes from the notes | 1 day | §5b |
 
 About **2–3 weeks** in total. Want a quick win to show the team? Do the **Quiz** screen right after steps 1–2.
 It's the most impressive part to demo.

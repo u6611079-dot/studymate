@@ -337,3 +337,46 @@ Deno.test("Arkar QA: last free slot goes to the earlier exam", () => {
   );
 });
 
+
+// ---- Nay's bug report (17 Dec): a slot marked missed/done early must not be booked again
+const slotAt = (local: string, t: string, status: ExistingSession["status"]): ExistingSession =>
+  ({ topic_id: t, start_time: at(local).toISOString(), duration_min: 45, status });
+
+Deno.test("bug fix: a session marked missed before it starts frees nothing — its slot is not booked again", () => {
+  // Wednesday has only 90 minutes (18:00, 18:45). The student marks Wednesday 18:00 missed on Monday.
+  const only = topic("t-only", "Only topic", 2, 1.5, 70); // 2 sessions
+  const exam = { ...MIDTERM, exam_date: "2026-12-17" };    // Thursday → Mon, Tue, Wed available
+  const r = planStudy(base({
+    topics: [only], exams: [exam], availability: every(0).map((d) => d.weekday === 3 ? { ...d, free_minutes: 90 } : d),
+    sessions: [slotAt("2026-12-16 18:00", only.id, "missed")],
+  }));
+  assertEquals(names(r), ["Wed 18:45 Only topic"]);           // the missed 18:00 is skipped, next free slot used
+  assertEquals(r.topics[0].short, 1);
+  assert(r.warnings.some((w) => w.type === "short" && w.short_sessions === 1), "no room left → warning");
+});
+
+Deno.test("bug fix: two 'done' copies of the same slot count as ONE session (45 min, not 90)", () => {
+  const r = planStudy(base({
+    now: at("2026-12-15 10:00"),
+    sessions: [slotAt("2026-12-14 18:00", ELAS.id, "done"), slotAt("2026-12-14 18:00", ELAS.id, "done")],
+  }));
+  const e = r.topics.find((t) => t.name === "Elasticity")!;
+  assertEquals([e.done_sessions, e.needed], [1, 3]);
+});
+
+Deno.test("bug fix: a future session marked done early counts once and its slot isn't reused", () => {
+  const done = slotAt("2026-12-16 18:00", ELAS.id, "done");
+  const r = planStudy(base({ sessions: [done] }));
+  assertEquals(r.topics.find((t) => t.name === "Elasticity")!.done_sessions, 1);
+  assert(!r.sessions.some((s) => s.start_time === done.start_time), "Wed 18:00 stays free of new bookings");
+});
+
+Deno.test("bug fix: rebuilding after marking a future slot missed never creates two sessions at one time", () => {
+  const first = planStudy(base());
+  const target = first.sessions[3]; // some future planned session
+  const marked = first.sessions.map((s) => ({ ...s, status: (s === target ? "missed" : "planned") as ExistingSession["status"] }));
+  const second = planStudy(base({ sessions: marked }));
+  assert(!second.sessions.some((s) => s.start_time === target.start_time));
+  const all = [target.start_time, ...second.sessions.map((s) => s.start_time)];
+  assertEquals(new Set(all).size, all.length, "every time slot used once");
+});

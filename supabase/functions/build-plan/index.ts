@@ -16,10 +16,13 @@
 //        weakness   100 − latest quiz %, or 50 with no quiz yet
 //   2. Sessions needed = ceil(estimated hours × 60 ÷ 45)
 //                        + 2 if latest quiz < 40 %, + 1 if 40–59 %
-//                        − sessions already done (recalculated from scratch, so nothing piles up)
+//                        − sessions already done (recalculated from scratch, so nothing piles up;
+//                          a time slot counts once even if it was saved as done twice)
 //   3. Slots: free minutes of each weekday ÷ 45, back to back from the student's
 //      study_start_time (default 18:00), in their time zone. Only slots that start
-//      after "now", and never on or after the exam date.
+//      after "now", never on or after the exam date, and never a slot that already has a
+//      done or missed session (e.g. a session marked missed before it started): that time
+//      is used up, so the session moves to the next free slot, or becomes an at-risk warning.
 //   4. Fill slots in time order. Each slot takes the highest-priority topic that still
 //      needs sessions (ties: earlier exam, then name), avoiding the same topic twice in a row on one day.
 //      Deadline guard: a topic that would miss its exam unless it takes this slot (its free slots
@@ -154,13 +157,25 @@ export function planStudy(input: PlanInput): PlanResult {
     }
   }
 
-  // 2. sessions already done (or running right now) count towards each topic
+  // 2. sessions already done (or running right now) count towards each topic, once per time slot;
+  //    done, missed and running sessions also block their time so it is never booked again
   const doneByTopic = new Map<string, number>();
-  for (const s of input.sessions) {
+  const countedSlots = new Set<number>();
+  const blocked: [from: number, to: number][] = [];
+  const byTime = [...input.sessions].sort((a, b) =>
+    Date.parse(a.start_time) - Date.parse(b.start_time) || (a.status === "done" ? -1 : 0) - (b.status === "done" ? -1 : 0));
+  for (const s of byTime) {
     const start = Date.parse(s.start_time);
-    const running = s.status === "planned" && start <= now.getTime() && now.getTime() < start + s.duration_min * 60_000;
-    if (s.status === "done" || running) doneByTopic.set(s.topic_id, (doneByTopic.get(s.topic_id) ?? 0) + 1);
+    if (Number.isNaN(start)) continue;
+    const end = start + Math.max(1, s.duration_min || SESSION_MIN) * 60_000;
+    const running = s.status === "planned" && start <= now.getTime() && now.getTime() < end;
+    if ((s.status === "done" || running) && !countedSlots.has(start)) {
+      countedSlots.add(start);
+      doneByTopic.set(s.topic_id, (doneByTopic.get(s.topic_id) ?? 0) + 1);
+    }
+    if (s.status === "done" || s.status === "missed" || running) blocked.push([start, end]);
   }
+  const isBlocked = (start: number) => blocked.some(([from, to]) => start < to && start + SESSION_MIN * 60_000 > from);
 
   // 3. priority and sessions needed per topic
   const plans: TopicPlan[] = [];
@@ -192,7 +207,7 @@ export function planStudy(input: PlanInput): PlanResult {
       const minute = startMin + k * SESSION_MIN;
       if (minute + SESSION_MIN > 24 * 60) break; // don't run past midnight
       const start = localToInstant(date, minute, tz);
-      if (start.getTime() > now.getTime()) slots.push({ date, start });
+      if (start.getTime() > now.getTime() && !isBlocked(start.getTime())) slots.push({ date, start });
     }
   }
   if (plans.some((p) => p.needed > 0) && slots.length === 0 && [...minutesByDay.values()].every((m) => m < SESSION_MIN)) {
@@ -268,7 +283,7 @@ export async function handleBuildPlan(req: Request, ctx: Ctx, clock: () => Date 
     db.from("weekly_availability").select("weekday, free_minutes"),
     db.from("exams").select("id, subject_id, title, exam_date"),
     db.from("topics").select("id, subject_id, exam_id, name, difficulty, estimated_hours, last_quiz_score"),
-    db.from("study_sessions").select("topic_id, start_time, duration_min, status").in("status", ["planned", "done"]),
+    db.from("study_sessions").select("topic_id, start_time, duration_min, status").in("status", ["planned", "done", "missed"]),
   ]);
   const failed = [profile, availability, exams, topics, sessions].find((r) => r.error);
   if (failed) {

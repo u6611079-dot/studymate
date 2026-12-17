@@ -37,12 +37,17 @@ needed = ceil(estimated hours × 60 ÷ 45)   (1.5 h → 2 sessions)
 - Always **recalculated from scratch**, so extra sessions never pile up across runs.
 - **Missed sessions don't count as done**, so they are automatically rescheduled.
 - A session that is running right now counts as done (so it isn't planned twice).
+- Each time slot counts **once**, even if it was somehow saved as done twice (45 min, not 90).
 
 ## 3. Free slots
 
 - Each weekday's `free_minutes ÷ 45` slots (90 min → 2 sessions), **back to back** from the student's
   `study_start_time` (default **18:00**). Example: 18:00, 18:45.
 - Only slots that start after "now". Never on or after the exam date. Never past midnight.
+- **Never a slot that already has a done or missed session.** If a student marks Wednesday 18:00
+  missed before it starts, that time is used up: the session moves to the next free slot before the
+  exam, or becomes an at-risk warning if there's no room. (Bug found by Nay, fixed 17 Dec.)
+- The database also allows only **one session per student per start time** (migration 8).
 - One plan covers **all upcoming exams together**, so two subjects never get the same evening.
 - A topic without an exam uses its subject's next exam. Subjects with no upcoming exam are skipped.
 
@@ -99,7 +104,7 @@ Microeconomics midterm on Friday, today Monday 10:00, 90 min free every day (8 s
 
 ⚠ Supply & demand is 1 session short (45 min). Same as the proposal slide.
 
-## 8. Tests (27 planner tests, all passing)
+## 8. Tests (32 planner tests, all passing)
 
 `cd supabase && deno test --allow-env --allow-read tests/`
 
@@ -111,6 +116,8 @@ Microeconomics midterm on Friday, today Monday 10:00, 90 min free every day (8 s
 - Edge cases: no free time; two exams close together; exam passed / today; subject without an exam;
   0% scores and bad inputs; late start time; far exam vs near exam (deadline guard);
   same exam short on time → lowest priority short
+- Nay's bug (17 Dec): a missed-early slot isn't rebooked; double "done" counts once; a done-early slot isn't reused; rebuilding never doubles a slot
+- Arkar's QA test: the last free slot goes to the earlier exam (deadline guard)
 - Performance: 10 exams × 10 topics over 4 months in well under 3 seconds
 - The HTTP function: login, errors, what it saves
 

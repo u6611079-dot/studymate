@@ -51,6 +51,7 @@ import { supabase } from "./lib/supabase";   // adjust the path from your file
 | `topics` | belongs to a subject, and to one exam of that subject (`exam_id`) | read, add, edit, delete |
 | `study_sessions` | 45-min blocks made by the planner: `start_time`, `duration_min`, `status` | read, change `status` only (`done` / `missed`) |
 | `planner_runs` | one row per plan built: time taken, sessions, `warnings` | read only |
+| `topic_notes` | the student's notes for a topic (pasted text or text from a PDF), used to make quizzes | read, add, rename, delete |
 | `quiz_attempts` | one per quiz: `question_count` (5–15), `score` out of `total` (= question_count, less if questions were reported), `taken_at`, `submitted_at` | read only |
 | `questions` | 5–15 per attempt; answer + explanation appear only after submitting | read only (report one with `report_question`, section 7) |
 
@@ -173,6 +174,59 @@ await supabase.from("exams").delete().eq("id", examId);
 ```
 
 `last_quiz_score` is a percent (0–100) or `null` if no quiz yet. `priority_score` is higher = study first.
+
+---
+
+## 5b. Notes for a topic (pasted text or a PDF) → quizzes from the student's own notes
+
+If a topic has notes, **every quiz on that topic is written from the notes** (and checked against them).
+No notes → quizzes come from the topic name, as before. Nothing else changes in the quiz calls;
+the quiz response has `from_notes: true/false` if you want to show "Quiz from your notes".
+
+**Paste text**
+
+```js
+const { error } = await supabase.from("topic_notes").insert({
+  topic_id: topic.id,
+  title: "My notes",          // 1–200 characters, shown in the list
+  source: "paste",
+  content: pastedText,        // 20–30,000 characters
+});
+```
+
+**Upload a PDF (text-based only)**. The PDF is read **on the phone** and only its text is saved.
+Helper: `app/src/lib/pdfText.js` (run `npm install pdfjs-dist` once). Load it only when a PDF is
+picked, because pdf.js is big:
+
+```jsx
+<input type="file" accept="application/pdf" onChange={async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const { pdfToText } = await import("./lib/pdfText");      // loaded only now
+  const pdf = await pdfToText(file);
+  if (pdf.scanned) return alert("This PDF has no text (it's a scan or photos). Paste the text instead.");
+  // optional: show pdf.text in a box so the student can check/trim it before saving
+  const { error } = await supabase.from("topic_notes").insert({
+    topic_id: topic.id, title: file.name.slice(0, 200), source: "pdf", content: pdf.text,
+  });
+  if (pdf.truncated) { /* tell them: "Only the first ~30,000 characters were kept." */ }
+}} />
+```
+
+**List, rename, delete**
+
+```js
+const { data: notes } = await supabase
+  .from("topic_notes").select("id, title, source, created_at, content")
+  .eq("topic_id", topic.id).order("created_at", { ascending: false });
+
+await supabase.from("topic_notes").update({ title: "Lecture 3" }).eq("id", noteId);   // only the title can change
+await supabase.from("topic_notes").delete().eq("id", noteId);
+```
+
+Limits (the database enforces them, show `error.message`): 20–30,000 characters per note, at most
+**10 notes per topic**. Quizzes use the newest notes up to 30,000 characters in total.
+Scanned PDFs and photos are **not supported** (no text inside).
 
 ---
 

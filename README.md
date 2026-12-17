@@ -14,7 +14,7 @@ Senior Project I · SP 2/2026 · Team StudyMate
 
 1. A student adds exams, topics (with difficulty) and free study time.
 2. The planner builds 45-minute study sessions before each exam.
-3. An AI quiz of 5–15 questions (the student chooses) checks each topic. Questions pass a rule check and an AI self-check first.
+3. An AI quiz of 5–15 questions (the student chooses) checks each topic, written from the student's own notes (pasted text or a text PDF) when the topic has some. Questions pass a rule check and an AI self-check first.
 4. Quiz scores change topic priorities, so weak topics get more time. If time runs short, the student gets an at-risk warning.
 
 ## Repository layout
@@ -33,6 +33,7 @@ supabase/
 scripts/
   test-quiz.mjs      end-to-end quiz test against the real project
   test-plan.mjs      end-to-end planner test against the real project
+  test-notes.mjs     end-to-end test that quizzes really come from a topic's notes
 docs/
   backend.md         backend notes: tables, keys, AI provider, what is still to do
   frontend-guide.md  for the app: every screen's queries and the quiz calls, with code
